@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Enhanced Chat App</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+  <!-- Registration/Login Modal -->
+  <div id="authModal">
+    <div>
+      <h3 id="authTitle">Login to Chat</h3>
+      <div id="authError" style="color:red;display:none;"></div>
+      <input type="text" id="authUsername" placeholder="Username" maxlength="20" />
+      <input type="password" id="authPassword" placeholder="Password" maxlength="30" />
+      <input type="password" id="authConfirmPassword" placeholder="Confirm Password" maxlength="30" style="display:none;" />
+      <button id="authSubmitBtn">Login</button>
+      <p style="margin-top:10px;">
+        <span id="toggleAuthMode">Don't have an account? Register</span>
+      </p>
+    </div>
+  </div>
+
+  <div class="main-container" style="display: none;">
+    <div class="header">
+      <h1>💬 Chat Room</h1>
+      <p>Connect, chat, and share with friends in real-time</p>
+    </div>
+
+    <div class="room-controls">
+      <label>Room:</label>
+      <input id="roomInput" class="room-input" placeholder="Enter room name" maxlength="20" />
+      <input id="roomPassword" class="room-input" type="password" placeholder="Password (optional - makes room private)" />
+      <button id="joinRoomBtn" class="btn">Join Room</button>
+      <button id="joinGeminiBtn" class="btn" style="background: #6a1b9a;">Join Gemini Room 🤖</button>
+      <div class="language-selector">
+        <label for="languageSelect">🌐 My Language:</label>
+        <select id="languageSelect">
+            <option value="en">English</option>
+            <option value="hi">Hindi</option>
+            <option value="es">Spanish</option>
+            <option value="fr">French</option>
+            <option value="de">German</option>
+            <option value="ja">Japanese</option>
+            <option value="ko">Korean</option>
+            <option value="zh">Chinese</option>
+            <option value="ar">Arabic</option>
+            <option value="ru">Russian</option>
+            </select>
+      </div>
+      <p class="current-room-display">Current Room: <span id="currentRoomName">Lobby</span></p>
+      <div class="error-display" id="errorDisplay"></div>
+    </div>
+
+    <div class="chat-area">
+      <div class="sidebar">
+        <h2>Active Rooms</h2>
+        <div id="roomList" class="list-container"></div>
+
+        <h2>Users Online</h2>
+        <div id="userList" class="list-container"></div>
+      </div>
+
+      <div class="main-content">
+        <div id="messagesContainer" class="messages-container">
+          </div>
+
+        <div class="message-input-section">
+          <input type="text" id="messageInput" placeholder="Type your message..." />
+          <button id="sendMessageBtn" class="btn">Send</button>
+          <button id="translateInputBtn" class="btn translate-btn">Translate Input 🔄</button>
+          <button id="askGeminiBtn" class="btn ask-gemini-btn">Ask Gemini 🤖</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const socket = io();
+
+    // UI Elements
+    const mainContainer = document.querySelector('.main-container');
+    const roomInput = document.getElementById('roomInput');
+    const roomPassword = document.getElementById('roomPassword');
+    const joinRoomBtn = document.getElementById('joinRoomBtn');
+    const joinGeminiBtn = document.getElementById('joinGeminiBtn');
+    const languageSelect = document.getElementById('languageSelect');
+    const currentRoomNameSpan = document.getElementById('currentRoomName');
+    const errorDisplay = document.getElementById('errorDisplay');
+    const roomList = document.getElementById('roomList');
+    const userList = document.getElementById('userList');
+    const messagesContainer = document.getElementById('messagesContainer');
+    const messageInput = document.getElementById('messageInput');
+    const sendMessageBtn = document.getElementById('sendMessageBtn');
+    const askGeminiBtn = document.getElementById('askGeminiBtn'); // Used for Gemini room messages
+    const translateInputBtn = document.getElementById('translateInputBtn');
+
+    const authModal = document.getElementById('authModal');
+    const authTitle = document.getElementById('authTitle');
+    const authError = document.getElementById('authError');
+    const authUsername = document.getElementById('authUsername');
+    const authPassword = document.getElementById('authPassword');
+    const authConfirmPassword = document.getElementById('authConfirmPassword');
+    const authSubmitBtn = document.getElementById('authSubmitBtn');
+    const toggleAuthMode = document.getElementById('toggleAuthMode');
+
+    let currentUsername = '';
+    let userLanguage = languageSelect.value; // Default language from selector
+    let currentActiveRoom = 'lobby'; // Track active room on client side
+    let isLoginMode = true;
+
+    // --- Helper Functions ---
+    function showError(message) {
+      errorDisplay.textContent = message;
+      errorDisplay.style.display = 'block';
+      setTimeout(() => {
+        errorDisplay.style.display = 'none';
+      }, 3000); // Hide after 3 seconds
+    }
+
+    function displayMessage(user, text, time, originalLang, isPrivate = false) {
+      const messageElement = document.createElement('div');
+      messageElement.classList.add('message-item');
+      if (isPrivate) {
+        messageElement.classList.add('private-message');
+      }
+
+      const metaHtml = `<span class="message-meta">${user} <span class="time">${time}</span></span>`;
+      let textHtml = `<span class="message-text">${text}</span>`;
+
+      // Add translate button if not private and not in user's language
+      if (!isPrivate && originalLang && originalLang !== userLanguage) {
+        textHtml += ` <button class="translate-btn" data-original-text="${text}" data-original-lang="${originalLang}">Translate to ${userLanguage.toUpperCase()}</button>`;
+      }
+
+      messageElement.innerHTML = `${metaHtml}${textHtml}`;
+      messagesContainer.appendChild(messageElement);
+      messagesContainer.scrollTop = messagesContainer.scrollHeight; // Auto-scroll
+
+      // Add event listener for the dynamically created translate button
+      if (!isPrivate && originalLang && originalLang !== userLanguage) {
+        const translateButton = messageElement.querySelector('.translate-btn');
+        if (translateButton) {
+          translateButton.addEventListener('click', async (e) => {
+            const btn = e.target;
+            const originalText = btn.dataset.originalText;
+            const originalLang = btn.dataset.originalLang;
+
+            btn.disabled = true;
+            btn.textContent = 'Translating...';
+
+            try {
+              const res = await fetch('/translate-message', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ text: originalText, targetLang: userLanguage })
+              });
+              const data = await res.json();
+              if (data.translated) {
+                // Update the text directly in the displayed message
+                messageElement.querySelector('.message-text').textContent = data.translated;
+                btn.style.display = 'none'; // Hide button after successful translation
+              } else {
+                showError('Translation failed for this message.');
+                btn.disabled = false;
+                btn.textContent = `Translate to ${userLanguage.toUpperCase()}`;
+              }
+            } catch (err) {
+              console.error('Client-side translation error:', err);
+              showError('Translation failed. Please try again.');
+              btn.disabled = false;
+              btn.textContent = `Translate to ${userLanguage.toUpperCase()}`;
+            }
+          });
+        }
+      }
+    }
+
+    function showAuthModal() {
+      authModal.style.display = 'flex';
+      mainContainer.style.display = 'none';
+      authError.style.display = 'none';
+      authUsername.value = '';
+      authPassword.value = '';
+      authConfirmPassword.value = '';
+      authConfirmPassword.style.display = 'none';
+      authTitle.textContent = 'Login to Chat';
+      authSubmitBtn.textContent = 'Login';
+      toggleAuthMode.textContent = "Don't have an account? Register";
+      isLoginMode = true;
+    }
+
+    function showRegisterMode() {
+      isLoginMode = false;
+      authTitle.textContent = 'Register for Chat';
+      authSubmitBtn.textContent = 'Register';
+      authConfirmPassword.style.display = 'block';
+      toggleAuthMode.textContent = 'Already have an account? Login';
+    }
+
+    function showLoginMode() {
+      isLoginMode = true;
+      authTitle.textContent = 'Login to Chat';
+      authSubmitBtn.textContent = 'Login';
+      authConfirmPassword.style.display = 'none';
+      toggleAuthMode.textContent = "Don't have an account? Register";
+    }
+
+    // --- Event Listeners ---
+    sendMessageBtn.addEventListener('click', () => {
+      const text = messageInput.value.trim();
+      if (text) {
+        socket.emit('chat message', { text: text, lang: userLanguage });
+        messageInput.value = '';
+      }
+    });
+
+    messageInput.addEventListener('keypress', (e) => {
+      if (e.key === 'Enter') {
+        if (currentActiveRoom === 'gemini-room') {
+            askGeminiBtn.click(); // If in Gemini room, use Gemini button logic
+        } else {
+            sendMessageBtn.click(); // Otherwise, send as regular message
+        }
+      }
+    });
+
+    joinRoomBtn.addEventListener('click', () => {
+      const roomName = roomInput.value.trim();
+      const roomPass = roomPassword.value.trim();
+      if (!roomName) {
+        showError('Room name cannot be empty!');
+        return;
+      }
+      socket.emit('check room privacy', roomName, (isPrivate) => {
+        if (isPrivate && !roomPass) {
+          showError('This is a private room. Please enter a password.');
+          return;
+        }
+        socket.emit('join room', { roomName: roomName, password: roomPass });
+        askGeminiBtn.style.display = 'none'; // Hide Gemini button
+      });
+    });
+
+    joinGeminiBtn.addEventListener('click', () => {
+        const roomName = 'gemini-room'; // Fixed name for Gemini room
+        const roomPass = ''; // Gemini room is public
+        socket.emit('join room', { roomName: roomName, password: roomPass });
+        askGeminiBtn.style.display = 'inline-block'; // Show Gemini button
+    });
+
+    askGeminiBtn.addEventListener('click', async () => {
+        const text = messageInput.value.trim();
+        if (text) {
+            // Send to server as a regular chat message in 'gemini-room'
+            socket.emit('chat message', { text: text, lang: userLanguage });
+            messageInput.value = '';
+        }
+    });
+
+    languageSelect.addEventListener('change', () => {
+        userLanguage = languageSelect.value;
+        // Re-display existing messages in the new language (optional, but good UX)
+        // This would require fetching all messages again or storing original texts client-side.
+        // For simplicity, we just set the preference for *new* incoming messages.
+        messagesContainer.innerHTML = ''; // Clear current view
+        socket.emit('request message history', currentActiveRoom); // Request history for new language
+    });
+
+    roomList.addEventListener('click', (e) => {
+      if (e.target.classList.contains('room-item')) {
+        const roomName = e.target.textContent;
+        roomInput.value = roomName;
+        roomPassword.value = ''; // Clear password for a new room join
+        // Trigger join room logic, maybe prompt for password if private
+        socket.emit('check room privacy', roomName, (isPrivate) => {
+            if (isPrivate) {
+                // Prompt for password if clicked room is private
+                const password = prompt(`Enter password for ${roomName}:`);
+                if (password !== null) { // User didn't cancel
+                    socket.emit('join room', { roomName: roomName, password: password });
+                }
+            } else {
+                socket.emit('join room', { roomName: roomName, password: '' });
+            }
+            if (roomName === 'gemini-room') {
+                askGeminiBtn.style.display = 'inline-block';
+            } else {
+                askGeminiBtn.style.display = 'none';
+            }
+        });
+        }
+    });
+
+    translateInputBtn.onclick = async () => {
+      const text = messageInput.value.trim();
+      if (!text) {
+        showError('Please enter some text to translate.');
+        return;
+      }
+
+      // Check if the current user language is already the target for translation
+      // (This should be handled on server side for Gemini API, but good to have client side too)
+      if (userLanguage === 'en' && languageSelect.value === 'en') {
+        showError('Cannot translate to English if input is already English. Select a target language.');
+        return;
+      }
+      
+      messageInput.disabled = true;
+      translateInputBtn.disabled = true;
+      translateInputBtn.textContent = 'Translating...';
+      
+      try {
+        const res = await fetch('/gemini-translate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, targetLang: userLanguage }) // Translate to user's selected display language
+        });
+
+        const data = await res.json();
+        
+        if (data.translated && data.translated !== text) {
+          messageInput.value = data.translated;
+        } else {
+          showError('Translation failed or text is already in target language.');
+        }
+      } catch (err) {
+        console.error('Translation error:', err);
+        showError('Translation failed. Please try again.');
+      } finally {
+        messageInput.disabled = false;
+        translateInputBtn.disabled = false;
+        translateInputBtn.textContent = 'Translate Input 🔄';
+      }
+    };
+
+    toggleAuthMode.onclick = () => {
+      if (isLoginMode) {
+        showRegisterMode();
+      } else {
+        showLoginMode();
+      }
+    };
+
+    authSubmitBtn.onclick = async () => {
+      const username = authUsername.value.trim();
+      const password = authPassword.value;
+      const confirmPassword = authConfirmPassword.value;
+      authError.style.display = 'none';
+      if (!username || !password || (!isLoginMode && !confirmPassword)) {
+        authError.textContent = 'Please fill all fields.';
+        authError.style.display = 'block';
+        return;
+      }
+      if (!isLoginMode && password !== confirmPassword) {
+        authError.textContent = 'Passwords do not match.';
+        authError.style.display = 'block';
+        return;
+      }
+      try {
+        const endpoint = isLoginMode ? '/login' : '/register';
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username, password })
+        });
+        const data = await res.json();
+        if (data.success) {
+          authModal.style.display = 'none';
+          mainContainer.style.display = 'block';
+          currentUsername = username;
+          socket.emit('set username', username);
+          messageInput.focus();
+        } else {
+          authError.textContent = data.message || 'Authentication failed.';
+          authError.style.display = 'block';
+        }
+      } catch (err) {
+        authError.textContent = 'Server error. Please try again.';
+        authError.style.display = 'block';
+      }
+    };
+
+    // --- Socket.IO Event Handlers ---
+
+    socket.on('message history', (messages) => {
+        messagesContainer.innerHTML = ''; // Clear existing messages
+        messages.forEach(msg => {
+            displayMessage(msg.user, msg.text, msg.time, msg.originalLang);
+        });
+    });
+
+    socket.on('chat message', (msg) => {
+        // Display new message, the displayMessage function will handle translation button
+        displayMessage(msg.user, msg.text, msg.time, msg.originalLang);
+    });
+
+    socket.on('user list', (users) => {
+        userList.innerHTML = '';
+        users.forEach(user => {
+            const item = document.createElement('div');
+            item.classList.add('user-item');
+            item.textContent = user;
+            // Add click event for private messaging
+            item.addEventListener('click', () => {
+                if (user === currentUsername) return showError("You can't private message yourself!");
+                const privateMsg = prompt(`Send private message to ${user}:`);
+                if (privateMsg && privateMsg.trim()) {
+                    socket.emit('private message', { toUser: user, text: privateMsg.trim() });
+                    displayMessage(`You (to ${user})`, privateMsg.trim(), new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), null, true);
+                }
+            });
+            userList.appendChild(item);
+        });
+    });
+
+    socket.on('room list', (rooms) => {
+        roomList.innerHTML = '';
+        rooms.forEach(room => {
+            const item = document.createElement('div');
+            item.classList.add('room-item');
+            item.textContent = room;
+            roomList.appendChild(item);
+        });
+    });
+
+    socket.on('join success', (roomName) => {
+        currentActiveRoom = roomName;
+        currentRoomNameSpan.textContent = roomName;
+        roomInput.value = '';
+        roomPassword.value = '';
+        showError(`Joined room: ${roomName}`);
+        // Adjust Gemini button visibility based on the joined room
+        if (roomName === 'gemini-room') {
+            askGeminiBtn.style.display = 'inline-block';
+        } else {
+            askGeminiBtn.style.display = 'none';
+        }
+    });
+
+    socket.on('join error', (message) => {
+        showError(message);
+    });
+
+    socket.on('private message', (msg) => {
+        displayMessage(`(Private) ${msg.from}`, msg.text, msg.time, null, true);
+    });
+
+    socket.on('private message status', (status) => {
+        if (!status.success) {
+            showError(status.message);
+        }
+    });
+
+    // Focus username input on load
+    window.addEventListener('load', () => {
+      showAuthModal();
+      askGeminiBtn.style.display = 'none'; // Hide Gemini button by default
+    });
+  </script>
+</body>
+</html>
